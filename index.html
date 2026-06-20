@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Formant Vox — RNBO</title>
+  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="apple-touch-icon" href="icon.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <header>
+      <img id="logo" src="icon.png" alt="" />
+      <div class="title">
+        <h1>Formant Vox</h1>
+        <p>RNBO polyphonic formant choir synth</p>
+      </div>
+    </header>
+
+    <div id="start-overlay">
+      <button id="start-btn">▶ click to start audio</button>
+    </div>
+
+    <main id="ui" hidden>
+      <section class="panel" id="params"></section>
+
+      <section class="keyboard-panel">
+        <div class="kb-bar">
+          <span class="kb-label">kslider</span>
+          <div class="octave">
+            <button id="oct-down">−</button>
+            <span id="oct-display">C3</span>
+            <button id="oct-up">+</button>
+          </div>
+        </div>
+        <div id="kslider"></div>
+        <p class="hint">play with mouse, or use your computer keyboard: <code>A W S E D F T G Y H U J K</code></p>
+      </section>
+    </main>
+  </div>
+
+  <script src="https://js.cdn.cycling74.com/rnbo/1.4.4/rnbo.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
