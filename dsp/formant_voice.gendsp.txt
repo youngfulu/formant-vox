@@ -1,46 +1,76 @@
 // ============================================================================
-// PadChoir3gen — real-time GENERATIVE additive choir pad for gen~ (codebox).
-// Inspired by Uhhyou PadChoir3 (PADsynth, Apache-2.0).
+// FS1R-style FORMANT VOICE for gen~ (codebox).
+// Reworks the PadChoir3gen additive pad into a vocal voice modelled on the
+// Yamaha FS1R's formant section (FSEQ / Formant operators).
 //
-// True PADsynth builds a spectrum + inverse-FFT -> wavetable (offline only).
-// This is the real-time additive equivalent: a live harmonic partial bank whose
-// amplitudes follow harmonic rolloff x vowel-formant peaks, with per-partial
-// detune recreating PADsynth's "bandwidth" ensemble/beating. Everything is a
-// Param, so it regenerates live as you change controls.
+// The FS1R's signature is that each voice is a bank of FORMANT operators driven
+// by BOTH a voiced (pitched/harmonic) source AND an unvoiced (noise/breath)
+// source, mixed per formant. That voiced<->unvoiced morph is what makes it
+// sound like a real sung/spoken voice rather than a synth pad.
 //
-// Idiom from Cycling'74: per-partial phase in a Data array, summed sines via
-// cycle(phase, index="phase"). (forum: "Additive synthesis in Gen~".)
+// This codebox = 5-formant bank (extend arrays to 8 for full FS1R fidelity):
+//   * VOICED   : additive harmonic partial bank, amplitudes shaped by the
+//                summed formant envelope (as before, now 5 formants).
+//   * UNVOICED : white noise through one resonant band-pass (Chamberlin SVF)
+//                per formant -> formant-shaped breath.
+//   * breath   : 0 = pure voiced, 1 = pure whispered/unvoiced.
 // ============================================================================
 
 Param freq(220);          // base pitch [Hz]
-Param nPartials(48);      // number of harmonics (1..128)
-Param bright(1);          // spectral rolloff exponent (smaller = brighter)
-Param bandwidth(0.15);    // per-partial detune spread -> choir/ensemble width (0..1)
-Param f1(650);            // formant 1 [Hz]  (vowel; default tenor "ah")
-Param f2(1080);           // formant 2 [Hz]
-Param f3(2650);           // formant 3 [Hz]
-Param formantQ(8);        // formant sharpness
+Param nPartials(64);      // voiced harmonics (1..128)
+Param bright(1);          // voiced spectral rolloff exponent
+Param bandwidth(0.15);    // voiced per-partial detune ensemble (0..1)
+
+Param f1(600);            // formant centers [Hz] (default male "ah")
+Param f2(1040);
+Param f3(2250);
+Param f4(2450);
+Param f5(2750);
+
+Param formantQ(12);       // formant sharpness  (FS1R "width": higher = narrower)
 Param formantDepth(1);    // 0 = flat spectrum, 1 = full vowel shaping
-Param gain(0.25);         // output level
+Param formantTilt(0.7);   // level rolloff across upper formants (0..1)
+
+Param breath(0.25);       // voiced/unvoiced balance: 0 = voice, 1 = breath
+Param breathColor(0.5);   // breath high-frequency emphasis (0..1)
+
+Param gain(0.22);         // output level
 
 Data phases(128);         // per-partial phase
-Data detune(128);         // per-partial detune ratio [-1, 1]
+Data detune(128);         // per-partial detune ratio [-1,1]
+Data fFreq(5);            // per-formant center freq
+Data fAmp(5);             // per-formant level
+Data svfLow(5);           // unvoiced SVF state: low-pass
+Data svfBand(5);          // unvoiced SVF state: band-pass
 History inited(0);
+History bcz(0);           // breath-color one-pole state
 
 SR = samplerate;
+pi = 3.14159265358979;
 
 // one-time init: deterministic per-partial detune + random start phase
 if (inited < 0.5) {
     for (j = 0; j < 128; j += 1) {
         h = sin((j + 1) * 12.9898) * 43758.5453;
-        h = h - floor(h);                 // pseudo-random [0,1)
-        poke(detune, 2 * h - 1, j);       // [-1,1]
-        poke(phases, h, j);               // random start phase (avoids click)
+        h = h - floor(h);
+        poke(detune, 2 * h - 1, j);
+        poke(phases, h, j);
     }
     inited = 1;
 }
 
-sum = 0;
+// --- load the formant bank from params each sample (cheap, lets it morph live) ---
+poke(fFreq, f1, 0); poke(fFreq, f2, 1); poke(fFreq, f3, 2);
+poke(fFreq, f4, 3); poke(fFreq, f5, 4);
+// base male-"ah" relative formant levels, tilted by formantTilt
+poke(fAmp, 1.00 * pow(formantTilt, 0), 0);
+poke(fAmp, 0.63 * pow(formantTilt, 1), 1);
+poke(fAmp, 0.40 * pow(formantTilt, 2), 2);
+poke(fAmp, 0.35 * pow(formantTilt, 3), 3);
+poke(fAmp, 0.18 * pow(formantTilt, 4), 4);
+
+// ============================ VOICED (harmonic) ============================
+voiced = 0;
 n = floor(nPartials);
 if (n > 128) { n = 128; }
 
@@ -48,21 +78,51 @@ for (i = 0; i < n; i += 1) {
     k = i + 1;
     cents = bandwidth * 50 * peek(detune, i);      // up to +-50 cents detune
     pfreq = k * freq * pow(2, cents / 1200);
-    if (pfreq >= SR * 0.49) { break; }             // anti-alias: stop at Nyquist
+    if (pfreq >= SR * 0.49) { break; }             // anti-alias at Nyquist
 
     amp = 1 / pow(k, bright);                       // harmonic rolloff
 
-    // vowel = 3 resonant formant peaks (Lorentzian), summed
-    b1 = f1 / formantQ; x1 = (pfreq - f1) / (b1 * 0.5); p1 = 1 / (1 + x1 * x1);
-    b2 = f2 / formantQ; x2 = (pfreq - f2) / (b2 * 0.5); p2 = 1 / (1 + x2 * x2);
-    b3 = f3 / formantQ; x3 = (pfreq - f3) / (b3 * 0.5); p3 = 1 / (1 + x3 * x3);
-    shape = 0.08 + (p1 + p2 + p3);
+    // formant envelope = summed Lorentzian peaks over the 5-formant bank
+    shape = 0;
+    for (m = 0; m < 5; m += 1) {
+        fc = peek(fFreq, m);
+        bw = fc / formantQ;
+        xr = (pfreq - fc) / (bw * 0.5);
+        shape += peek(fAmp, m) / (1 + xr * xr);
+    }
+    shape = 0.05 + shape;
     amp = amp * (1 - formantDepth + formantDepth * shape);
 
     ph = peek(phases, i);
     ph = wrap(ph + pfreq / SR, 0, 1);
     poke(phases, ph, i);
-    sum += amp * cycle(ph, index="phase");
+    voiced += amp * cycle(ph, index="phase");
 }
 
-out1 = gain * sum;
+// ============================ UNVOICED (breath) ============================
+// white noise -> one resonant band-pass per formant (Chamberlin SVF).
+white = noise();
+// breathColor: tilt toward highs by subtracting a low-passed copy
+bcz = bcz + 0.05 * (white - bcz);                  // lagged (low) component
+white = white * (0.6 + 0.4 * breathColor) - bcz * breathColor;
+
+unvoiced = 0;
+for (m = 0; m < 5; m += 1) {
+    fc  = peek(fFreq, m);
+    fco = 2 * sin(pi * fc / SR);                    // SVF tuning coeff
+    if (fco > 1.2) { fco = 1.2; }                   // stability clamp
+    dmp = 1 / formantQ;                             // SVF damping (1/Q)
+
+    lo = peek(svfLow, m) + fco * peek(svfBand, m);
+    hi = white - lo - dmp * peek(svfBand, m);
+    bp = fco * hi + peek(svfBand, m);
+    poke(svfLow, lo, m);
+    poke(svfBand, bp, m);
+
+    unvoiced += bp * peek(fAmp, m);
+}
+unvoiced = unvoiced * 3.5;                          // makeup for narrow band-pass
+
+// ============================ MIX ============================
+mix = (1 - breath) * voiced + breath * unvoiced;
+out1 = gain * mix;
